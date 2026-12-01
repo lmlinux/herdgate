@@ -43,7 +43,10 @@ function sanitizeId(value) {
 /** Decode a base64 UTF-8 field (msg/title). Returns null when malformed. */
 function decodeBase64Utf8(value) {
   if (typeof value !== 'string' || value === '') return null;
+  // Validate alphabet AND padded length up front so Node's lenient Buffer and
+  // the browser's strict atob agree on what is malformed (e.g. "A", "AB").
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
+  if (value.length % 4 !== 0) return null;
   let bytes;
   if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
     bytes = Buffer.from(value, 'base64');
@@ -93,9 +96,10 @@ export function parseAgentStatusPayload(text) {
   const id = fields.id ? sanitizeId(fields.id) : undefined;
   if (id) record.id = id;
   if (state === 'blocked' && AGENT_KINDS.includes(fields.kind)) record.kind = fields.kind;
-  if ((state === 'working' || state === 'blocked') && fields.progress !== undefined) {
+  if ((state === 'working' || state === 'blocked')
+    && fields.progress !== undefined && /^[0-9]+$/.test(fields.progress)) {
     const n = Number.parseInt(fields.progress, 10);
-    if (Number.isInteger(n) && n >= 0 && n <= 100) record.progress = n;
+    if (n >= 0 && n <= 100) record.progress = n;
   }
   if (fields.title) {
     const title = decodeBase64Utf8(fields.title);
@@ -213,6 +217,23 @@ export function normalizeRecordStatus(status) {
     record.progress = status.progress;
   }
   return record;
+}
+
+/**
+ * Decide how a structured terminal `status` updates the fused store. herdr-core
+ * represents a root OSC 7501 `state=clear` as `status: null` on the record, so an
+ * explicit null must clear the fused entry (otherwise a previous blocked/error
+ * sticks and suppresses later notifications). Returns:
+ *   { clear: true }  — explicit null: drop the fused entry
+ *   { record }       — a usable state: apply it
+ *   null             — leave the entry untouched (property absent on older
+ *                      cores, or a value that normalizes to nothing)
+ */
+export function structuredStatusUpdate(status) {
+  if (status === null) return { clear: true };
+  if (status === undefined) return null;
+  const record = normalizeRecordStatus(status);
+  return record ? { record } : null;
 }
 
 /**

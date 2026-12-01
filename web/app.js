@@ -11,7 +11,7 @@ import { debounceViewResize, terminalSize } from './terminal-helpers.js';
 import {
   createOsc7501Scanner,
   createAgentStatusStore,
-  normalizeRecordStatus,
+  structuredStatusUpdate,
   needsAttention,
 } from './agent-status.js';
 
@@ -193,10 +193,13 @@ function replaceCoreTerminals(core, terminals) {
     const key = keyFor(core, terminal.address);
     terms.set(key, { ...terminal, core, key });
     // herdr-core's parsed status covers every terminal, attached or not.
+    // An explicit status:null is core's representation of root `state=clear`
+    // and must drop the fused entry; an absent property (older cores) leaves it.
     if (terminal.state === 'finished') agentStore.apply(key, null);
     else {
-      const record = normalizeRecordStatus(terminal.status);
-      if (record) agentStore.apply(key, record);
+      const update = structuredStatusUpdate(terminal.status);
+      if (update?.clear) agentStore.apply(key, null);
+      else if (update?.record) agentStore.apply(key, update.record);
     }
   }
   // Drop fused state for terminals that disappeared from this core.

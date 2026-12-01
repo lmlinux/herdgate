@@ -5,6 +5,7 @@ import {
   parseAgentStatusPayload,
   createOsc7501Scanner,
   normalizeRecordStatus,
+  structuredStatusUpdate,
   needsAttention,
   createAgentStatusStore,
 } from '../web/agent-status.js';
@@ -310,4 +311,70 @@ test('sub-records (id) do not drive the terminal root state', () => {
   scanner.feed(osc('state=blocked:kind=permission:id=build')); // a sub-record
   assert.deepEqual(fired, []);
   assert.equal(store.get(key).state, 'working');
+});
+
+// ---------------------------------------------------------------- review round 1 fixes
+
+test('progress requires a full decimal integer (no prefix parse)', () => {
+  assert.equal(parseAgentStatusPayload('state=working:progress=42junk').progress, undefined);
+  assert.equal(parseAgentStatusPayload('state=working:progress=1.5').progress, undefined);
+  assert.equal(parseAgentStatusPayload('state=working:progress=+5').progress, undefined);
+  assert.equal(parseAgentStatusPayload('state=working:progress= 5').progress, undefined);
+  assert.equal(parseAgentStatusPayload('state=working:progress=42').progress, 42);
+});
+
+test('malformed base64 length/padding is rejected identically in Node and browser', () => {
+  // "A" and "AB" are not valid padded base64: strict atob throws, lenient Buffer
+  // would decode them. Both must now omit the field rather than yield msg:"".
+  for (const bad of ['A', 'AB', 'ABC', 'QWxsb3cgZWRpdD8']) {
+    const record = parseAgentStatusPayload(`state=blocked:kind=permission:msg=${bad}`);
+    assert.equal(record.state, 'blocked');
+    assert.equal(record.msg, undefined, `msg=${bad} must be dropped`);
+  }
+  // Properly padded base64 still decodes.
+  assert.equal(parseAgentStatusPayload('state=blocked:msg=QWxsb3cgZWRpdD8=').msg, 'Allow edit?');
+});
+
+test('structuredStatusUpdate maps explicit null to clear, absent to skip', () => {
+  assert.deepEqual(structuredStatusUpdate(null), { clear: true });
+  assert.equal(structuredStatusUpdate(undefined), null);
+  assert.deepEqual(structuredStatusUpdate('working'), { record: { state: 'working' } });
+  assert.deepEqual(structuredStatusUpdate({ state: 'blocked', kind: 'permission' }), {
+    record: { state: 'blocked', kind: 'permission' },
+  });
+  assert.deepEqual(structuredStatusUpdate({ state: 'clear' }), { record: { state: 'clear' } });
+  assert.equal(structuredStatusUpdate({ state: 'paused' }), null);
+});
+
+test('structured blocked -> null -> blocked clears attention and re-notifies', () => {
+  // Mirrors herdr-core: root state=clear arrives as status:null on the record.
+  const { store, fired } = storeWithSink();
+  const key = JSON.stringify(['scratch', 't1']);
+  const feed = (status) => {
+    const update = structuredStatusUpdate(status);
+    if (update?.clear) store.apply(key, null);
+    else if (update?.record) store.apply(key, update.record);
+  };
+  feed({ state: 'blocked', kind: 'permission' });
+  assert.deepEqual(fired.map((f) => f.record.state), ['blocked']);
+  assert.deepEqual(store.attentionKeys(), [key]);
+
+  feed(null); // explicit clear
+  assert.equal(store.get(key), null);
+  assert.deepEqual(store.attentionKeys(), []);
+
+  feed({ state: 'blocked', kind: 'permission' }); // a new episode must notify again
+  assert.deepEqual(fired.map((f) => f.record.state), ['blocked', 'blocked']);
+  assert.deepEqual(store.attentionKeys(), [key]);
+});
+
+test('absent status (older core) does not clear a stream-derived entry', () => {
+  const { store, fired } = storeWithSink();
+  const key = JSON.stringify(['scratch', 't1']);
+  store.apply(key, { state: 'blocked', kind: 'permission' });
+  const update = structuredStatusUpdate(undefined); // property omitted
+  assert.equal(update, null);
+  // app.js leaves the entry untouched when update is null
+  assert.deepEqual(store.attentionKeys(), [key]);
+  assert.equal(fired.length, 1);
 });

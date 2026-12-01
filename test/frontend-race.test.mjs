@@ -143,7 +143,7 @@ test('clicking a cached core cancels a slow attach without misrouting kill', asy
   context.terminalSize = () => null;
   // Load the real agent-status module into the same context (exports stripped).
   const agentSource = (await readFile(path.join(root, 'web', 'agent-status.js'), 'utf8')).replace(/^export /gm, '');
-  vm.runInNewContext(`${agentSource}\n;Object.assign(globalThis, { createOsc7501Scanner, createAgentStatusStore, normalizeRecordStatus, needsAttention });`, context);
+  vm.runInNewContext(`${agentSource}\n;Object.assign(globalThis, { createOsc7501Scanner, createAgentStatusStore, structuredStatusUpdate, needsAttention });`, context);
   await vm.runInNewContext(`(async () => {\n${source}\n})()`, context);
   await flush();
   await flush();
