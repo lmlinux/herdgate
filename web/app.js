@@ -8,9 +8,17 @@
 
 import { HerdConnection, HerdView } from 'herdview';
 import { debounceViewResize, terminalSize } from './terminal-helpers.js';
+import {
+  createOsc7501Scanner,
+  createAgentStatusStore,
+  normalizeRecordStatus,
+  needsAttention,
+} from './agent-status.js';
 
 const TOKEN = window.__TOKEN__;
 const CORE_REFRESH_MS = 5000;
+const BASE_TITLE = 'herdgate';
+const NOTIFY_PREF_KEY = 'herdgate.notify';
 
 // ---------------------------------------------------------------- helpers
 
@@ -49,6 +57,122 @@ let currentView = null;
 let currentKey = '';
 let currentCore = '';
 
+// ---------------------------------------------------------------- agent status
+
+// One fused agent-state store across every core. Both the raw OSC 7501 stream
+// (attached views) and herdr-core's structured status records feed it; attention
+// episodes are deduped so a terminal notifies once per blocked/error episode.
+const agentStore = createAgentStatusStore({
+  onAttention: (key, record) => {
+    notifyAttention(key, record);
+    updateTitleCue();
+    scheduleRender();
+  },
+  onChange: () => {
+    updateTitleCue();
+    scheduleRender();
+  },
+});
+
+function updateTitleCue() {
+  const count = agentStore.attentionKeys().length;
+  document.title = count ? `(${count}) ${BASE_TITLE}` : BASE_TITLE;
+}
+
+// Browser notifications are opt-in: the toolbar button requests permission on a
+// user gesture (never auto-prompted). Visual/title cues work regardless.
+let notifyEnabled = false;
+const notificationSupported = () => typeof Notification !== 'undefined';
+
+function loadNotifyPref() {
+  try {
+    return notificationSupported()
+      && Notification.permission === 'granted'
+      && localStorage.getItem(NOTIFY_PREF_KEY) === 'on';
+  } catch {
+    return false;
+  }
+}
+
+function notifyAttention(key, record) {
+  if (!notifyEnabled || !notificationSupported() || Notification.permission !== 'granted') return;
+  const terminal = terms.get(key);
+  const [core, address] = terminal ? [terminal.core, terminal.address] : JSON.parse(key);
+  const label = displayTitle(core, address, terminal?.name || terminal?.title || '');
+  const kind = record.kind ? ` (${record.kind})` : '';
+  const body = `${record.state}${kind}${record.msg ? `: ${record.msg}` : ''}`;
+  try {
+    const notification = new Notification(`${label} needs attention`, { body, tag: key, renotify: true });
+    notification.onclick = () => {
+      window.focus();
+      attachTo(key);
+      notification.close();
+    };
+  } catch {
+    // Notification construction can throw (e.g. no service worker on some
+    // platforms); the visual/title cue still surfaces the attention state.
+  }
+}
+
+function refreshNotifyButton() {
+  const button = $('btn-notify');
+  if (!button) return;
+  if (!notificationSupported()) {
+    button.textContent = 'notify: n/a';
+    button.disabled = true;
+    button.title = 'This browser does not support notifications';
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    button.textContent = 'notify: blocked';
+    button.disabled = true;
+    button.title = 'Notifications are blocked for this site in browser settings';
+    return;
+  }
+  button.disabled = false;
+  button.textContent = notifyEnabled ? 'notify: on' : 'notify: off';
+  button.title = 'Toggle browser notifications when a terminal needs attention';
+  button.setAttribute('aria-pressed', String(notifyEnabled));
+}
+
+// Sniff OSC 7501 from every attachment's byte stream without altering rendering.
+// HerdView wires onData internally, so wrap the connection's public
+// openAttachment: the scanner reads a copy and the original onData receives the
+// bytes unchanged. The first payload after (re)attach is history replay — its
+// states are applied silently and settled once, so stale history never notifies.
+function installAgentStatusSniffer(connection, core) {
+  if (typeof connection.openAttachment !== 'function') return;
+  const openAttachment = connection.openAttachment.bind(connection);
+  const scanners = new Map(); // address -> { scanner, replayPending }
+  connection.openAttachment = (options) => {
+    const address = options.terminal;
+    const key = keyFor(core, address);
+    let entry = scanners.get(address);
+    if (!entry) {
+      entry = { scanner: null, replayPending: true };
+      entry.scanner = createOsc7501Scanner((record) => {
+        if (record.id) return; // sub-record: not the terminal's root agent state
+        agentStore.apply(key, record, { notify: !entry.replayPending });
+      });
+      scanners.set(address, entry);
+    }
+    entry.scanner.reset();
+    entry.replayPending = true;
+    const onData = options.onData;
+    return openAttachment({
+      ...options,
+      onData: (bytes) => {
+        entry.scanner.feed(bytes);
+        if (entry.replayPending) {
+          entry.replayPending = false;
+          agentStore.evaluate(key);
+        }
+        onData?.(bytes);
+      },
+    });
+  };
+}
+
 function updateConnSummary() {
   const total = discoveredCores.length;
   const ready = [...connections.values()].filter((entry) => entry.state === 'ready').length;
@@ -68,6 +192,16 @@ function replaceCoreTerminals(core, terminals) {
     if (!terminal?.address) continue;
     const key = keyFor(core, terminal.address);
     terms.set(key, { ...terminal, core, key });
+    // herdr-core's parsed status covers every terminal, attached or not.
+    if (terminal.state === 'finished') agentStore.apply(key, null);
+    else {
+      const record = normalizeRecordStatus(terminal.status);
+      if (record) agentStore.apply(key, record);
+    }
+  }
+  // Drop fused state for terminals that disappeared from this core.
+  for (const key of agentStore.keys()) {
+    if (JSON.parse(key)[0] === core && !terms.has(key)) agentStore.remove(key);
   }
   updateConnSummary();
   scheduleRender();
@@ -94,6 +228,7 @@ function connectCore(core) {
   });
   const entry = { connection, state: 'idle' };
   connections.set(core, entry);
+  installAgentStatusSniffer(connection, core);
 
   connection.on('status', (status) => {
     entry.state = status.state;
@@ -117,6 +252,9 @@ function removeCore(core) {
   connections.delete(core);
   for (const [key, terminal] of terms) {
     if (terminal.core === core) terms.delete(key);
+  }
+  for (const key of agentStore.keys()) {
+    if (JSON.parse(key)[0] === core) agentStore.remove(key);
   }
   if (pendingEntry?.core === core) {
     ++attachGen;
@@ -214,6 +352,8 @@ const span = (text, cls) => {
 
 function statusOf(terminal) {
   if (terminal.state === 'finished') return 'finished';
+  const agent = agentStore.get(terminal.key);
+  if (agent) return agent.state;
   return terminal.status?.state || terminal.status || 'idle';
 }
 
@@ -221,17 +361,21 @@ function statusOf(terminal) {
 const liByKey = new Map();
 
 function rowSig(terminal, on) {
+  const agent = agentStore.get(terminal.key);
   return [
     terminal.core,
     terminal.name,
     terminal.title,
     (terminal.argv && terminal.argv[0]) || terminal.agent || '',
     terminal.state,
-    terminal.status?.msg || terminal.status,
+    agent?.state || terminal.status?.msg || terminal.status,
+    agent?.kind || '',
+    agent?.msg || '',
     terminal.foreground?.name,
     terminal.cwd,
     on ? 1 : 0,
     terminal.state === 'finished' ? 1 : 0,
+    needsAttention(agent) ? 1 : 0,
   ].join('\u0001');
 }
 
@@ -264,7 +408,8 @@ function renderList() {
       li.className = 'term-item';
       li.onclick = () => attachTo(key);
     }
-    li.className = `term-item${on ? ' on' : ''}${terminal.state === 'finished' ? ' finished dim' : ''}`;
+    const attention = needsAttention(agentStore.get(key));
+    li.className = `term-item${on ? ' on' : ''}${attention ? ' attention' : ''}${terminal.state === 'finished' ? ' finished dim' : ''}`;
     li.title = `${displayTitle(terminal.core, terminal.address, terminal.name)} · ${terminal.cwd || ''}`;
     li.textContent = '';
 
@@ -282,7 +427,9 @@ function renderList() {
     const row2 = document.createElement('div');
     row2.className = 'row2';
     const bits = [];
-    if (terminal.status?.msg) bits.push(String(terminal.status.msg).slice(0, 40));
+    const agentMsg = agentStore.get(key)?.msg;
+    const statusMsg = agentMsg || terminal.status?.msg;
+    if (statusMsg) bits.push(String(statusMsg).slice(0, 40));
     if (terminal.foreground?.name) bits.push(terminal.foreground.name);
     if (terminal.cwd) bits.push(terminal.cwd);
     row2.textContent = bits.join(' · ');
@@ -472,6 +619,24 @@ $('btn-kill').onclick = async () => {
 };
 
 // ---------------------------------------------------------------- init
+
+const notifyButton = $('btn-notify');
+if (notifyButton) {
+  notifyButton.onclick = async () => {
+    if (!notificationSupported()) return;
+    if (Notification.permission === 'default') {
+      try { await Notification.requestPermission(); } catch {}
+    }
+    if (Notification.permission === 'granted') {
+      notifyEnabled = !notifyEnabled;
+      try { localStorage.setItem(NOTIFY_PREF_KEY, notifyEnabled ? 'on' : 'off'); } catch {}
+    }
+    refreshNotifyButton();
+  };
+}
+notifyEnabled = loadNotifyPref();
+refreshNotifyButton();
+updateTitleCue();
 
 $('term-container').innerHTML = '<div class="hint">Pick a terminal on the left to attach, or click "+ New" for a shell.</div>';
 await refreshCores();

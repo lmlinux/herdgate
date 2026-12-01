@@ -117,7 +117,7 @@ test('resize bursts send only the latest size after 200 ms of stability', (t) =>
 test('clicking New passes the active renderer dimensions to terminal.run', async () => {
   const ids = [
     'sidebar', 'conn-state', 'term-list', 'term-title', 'term-container',
-    'btn-new', 'btn-kill',
+    'btn-new', 'btn-kill', 'btn-notify',
   ];
   const elements = new Map(ids.map((id) => [id, new MockElement('div', id)]));
   const document = {
@@ -204,6 +204,10 @@ test('clicking New passes the active renderer dimensions to terminal.run', async
   let source = await readFile(path.join(root, 'web', 'app.js'), 'utf8');
   source = source.replace("import { HerdConnection, HerdView } from 'herdview';", '');
   source = source.replace("import { debounceViewResize, terminalSize } from './terminal-helpers.js';", '');
+  source = source.replace(/import \{[^}]*\} from '\.\/agent-status\.js';/, '');
+  // Load the real agent-status module into the same context (exports stripped).
+  const agentSource = (await readFile(path.join(root, 'web', 'agent-status.js'), 'utf8')).replace(/^export /gm, '');
+  vm.runInNewContext(`${agentSource}\n;Object.assign(globalThis, { createOsc7501Scanner, createAgentStatusStore, normalizeRecordStatus, needsAttention });`, context);
   await vm.runInNewContext(`(async () => {\n${source}\n})()`, context);
   await flush();
   await flush();

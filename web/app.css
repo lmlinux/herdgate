@@ -97,6 +97,9 @@ body {
 }
 .term-item:hover { background: #1b1d21; }
 .term-item.on { background: #1b1d21; border-color: #2b2e33; }
+/* Needs attention (blocked/error): a persistent left cue independent of hover. */
+.term-item.attention { border-left: 2px solid #f85149; background: #f8514912; }
+.term-item.attention .nm { color: #ffb4ab; }
 .dim { opacity: 0.4; }
 
 .term-item .row1 {
@@ -203,6 +206,20 @@ body {
 #btn-kill:hover { border-color: #3a3d43; }
 #btn-kill { color: #f85149; }
 
+#btn-notify {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #2b2e33;
+  border-radius: 7px;
+  background: #1b1d21;
+  color: var(--mute);
+  font: 12px inherit;
+  cursor: pointer;
+}
+#btn-notify:hover:not(:disabled) { border-color: #3a3d43; color: var(--fg); }
+#btn-notify[aria-pressed="true"] { color: #3fb950; border-color: #2ea04366; }
+#btn-notify:disabled { cursor: default; opacity: 0.6; }
+
 #term-container {
   flex: 1;
   min-height: 0;
@@ -232,4 +249,5 @@ body {
   }
   #term-title { min-width: 0; font-size: 11px; }
   #btn-kill { padding: 0 8px; }
+  #btn-notify { padding: 0 8px; }
 }

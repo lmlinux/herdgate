@@ -77,6 +77,12 @@ Open `http://<host>:<port>/?token=<HERDR_WEB_TOKEN>`. Anyone with this URL can a
 - Collapsible sidebar (◀/▶ edge toggle) for full-width terminal viewing
 - Terminals auto-numbered by herdr-core (t18, t19…) — no duplicate names
 
+**Agent status + notifications**
+- Perceives the OSC 7501 "Program Status Protocol" that Claude Code emits (`idle` / `working` / `blocked` / `done` / `error`, with `kind` = `permission` / `question` / `auth`). The raw sequences are sniffed from each attached terminal's byte stream without altering rendering, and herdr-core's parsed `status` records cover every terminal — attached or not — so both surfaces fuse into one per-terminal state.
+- Status dot per terminal row; terminals that need attention (`blocked` / `error`) get a persistent red cue and a browser-tab title count.
+- Opt-in browser notifications (`notify` toolbar button, permission requested on click): a terminal entering `blocked` / `error` fires one notification per episode, with the decoded message; clicking it focuses the window and attaches that terminal. `working` / `idle` / `done` never notify.
+- Graceful without OSC 7501 (e.g. Codex): no false notifications; the existing finished-terminal cue still applies. History replay on attach is settled silently so stale states never notify.
+
 **Protocol**
 - Backpressure preserved end to end: DATA frames credited after consumption; slow viewers get fresh repaints
 - Framed protocol (channels, CREDIT, RESIZE, FOCUS) handled entirely by [herdview](https://www.npmjs.com/package/herdview)
@@ -100,6 +106,7 @@ herdgate/
 └── web/                  # Build-free frontend (uses herdview via import map)
     ├── index.html        # Shell + import map + token injection
     ├── app.js            # Multi-core sidebar, toolbar, connection/view routing
+    ├── agent-status.js   # OSC 7501 parsing + attention/notification logic (pure, unit-tested)
     └── app.css           # Styling
 ```
 
