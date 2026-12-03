@@ -2,7 +2,7 @@
 
 **The instant terminal window for every local [herdr-core](https://github.com/herdrdev/herdr-core)** — paste a URL, click a terminal, watch and interact. One page combines terminals from all herdr-core instances in the invoking user's runtime directory, labeled by core. No login, no navigation, no learning curve. Terminal rendering by [ghostty-web](https://github.com/coder/ghostty-web) (Ghostty's VT100 emulator compiled to WebAssembly). Protocol handling by [herdview](https://www.npmjs.com/package/herdview) (HerdConnection + HerdView).
 
-Full-featured workspaces exist — [shepherdr](https://herdr.dev) (spaces, tasks, chats, automation), herdr's official Windows app, or anything else built on `hc`. They don't compete with herdgate: every herdr client drives the **same** herdr-core terminals, so one herdgate window connects to and interacts across all of them. Create work in whichever client you like; watch it — and type into it — through herdgate. The screwdriver that lives next to everyone's Swiss Army knife.
+Full-featured workspaces exist — herdr's official Windows app, or anything else built on `hc`. They don't compete with herdgate: every herdr client drives the **same** herdr-core terminals, so one herdgate window connects to and interacts across all of them. Create work in whichever client you like; watch it — and type into it — through herdgate. The screwdriver that lives next to everyone's Swiss Army knife.
 
 ```
 Browser (ghostty-web rendering via herdview)
@@ -13,7 +13,7 @@ gateway (this repo, single Node process: discovery + auth + pass-through)
    └─ hc connect --session <core B> child
    ▼
 local herdr-cores ── persistent terminals running Claude Code / Codex / dev servers / anything
-                    (created by any client: Windows app, shepherdr, hc CLI — all visible here)
+                    (created by any client: Windows app, hc CLI — all visible here)
                      └─ explicit HC_CONNECT="ssh box hc connect" retains single-core remote mode
 ```
 
